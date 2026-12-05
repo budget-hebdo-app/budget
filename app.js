@@ -743,7 +743,7 @@ function viewAnalysis() {
   if (as.list.length) h += `<div class="section"><h2>Épargne et investissement</h2><div class="list">${as.list.map(g => `<div class="row"><span class="ico">${g.ico}</span><div class="mid"><div>${esc(g.label)}</div>${g.v > 0 && as.out > 0 ? `<small>${Math.round(g.v / as.out * 100)} % de ce qui a été mis de côté</small>` : ''}</div><div class="amt ${g.v < 0 ? 'neg' : 'pos'}">${g.v < 0 ? '−' + fmt(-g.v) : fmt(g.v)}</div></div>`).join('')}<div class="row total-row"><span class="ico">=</span><div class="mid"><div>Épargne réelle de la période</div></div><div class="amt ${as.total < 0 ? 'neg' : 'pos'}">${fmt(as.total)}</div></div></div></div>`;
   // Commerçants
   if (d.shops.length) h += `<div class="section"><h2>Où part l’argent</h2><div class="list">${d.shops.slice(0, 8).map((o, i) => `<div class="row"><span class="ico">${i + 1}</span><div class="mid"><div>${esc(o.label)}</div><small>${o.n} achat${o.n > 1 ? 's' : ''} · ${esc(catOf(o.cat).name)} · ${Math.round(o.v / d.spent * 100)} %</small></div><div class="amt">${fmt(o.v)}</div></div>`).join('')}</div></div>`;
-  h += `<div class="section noprint"><h2>Exporter</h2><div class="btns"><button class="btn" onclick="A.anaPdf()">📄 Rapport PDF</button><button class="btn ghost" onclick="A.anaCsv()">📊 Export CSV</button></div><p class="help">PDF : choisis « Enregistrer au format PDF » comme imprimante. CSV : tu choisis les dates, puis tu le télécharges ou tu l’envoies sur Google Drive (dossier « ${DRIVE_FOLDER} › Exports ») ; il s’ouvre dans Excel ou Google Sheets.</p></div>`;
+  h += `<div class="section noprint"><h2>Exporter</h2><div class="btns"><button class="btn" onclick="A.anaPdf()">📄 Rapport PDF</button><button class="btn" onclick="A.anaCsv()">📊 Export CSV</button></div><p class="help">PDF : choisis « Enregistrer au format PDF » comme imprimante. CSV : tu choisis les dates, puis tu le télécharges ou tu l’envoies sur Google Drive (dossier « ${DRIVE_FOLDER} › Exports ») ; il s’ouvre dans Excel ou Google Sheets.</p></div>`;
   return h;
 }
 /* Toucher un élément d'un graphique : son détail s'affiche sous le graphique */
@@ -1571,9 +1571,9 @@ const A = {
     const r = anaRange(), A0 = r.A < S.settings.startDate ? S.settings.startDate : r.A, B0 = r.B > today() ? today() : r.B;
     sheet(`<h3>Export CSV</h3><form id="csvf">
       <div class="two"><label class="f"><span>Du</span><input type="date" name="from" value="${A0}"></label><label class="f"><span>Au</span><input type="date" name="to" value="${B0 < A0 ? A0 : B0}"></label></div>
-      <p class="help">Dépenses de ces dates, totaux par catégorie, épargne et récapitulatif des mois budgétaires concernés.</p>
-      <div class="btns"><button type="button" class="btn" onclick="A.csvGo('drive')">☁️ Envoyer sur Google Drive</button></div>
-      <div class="btns"><button type="button" class="btn ghost" onclick="A.csvGo('local')">⬇️ Télécharger sur le téléphone</button><button type="button" class="btn ghost" onclick="closeSheet()">Annuler</button></div>
+      <p class="help">Dépenses de ces dates, totaux par catégorie, épargne et récapitulatif des mois budgétaires concernés. Envoie le fichier dans ton Google Drive (dossier « ${DRIVE_FOLDER} › Exports ») ou enregistre-le sur le téléphone (Téléchargements).</p>
+      <div class="btns"><button type="button" class="btn" onclick="A.csvGo('drive')">☁️ Google Drive</button><button type="button" class="btn" onclick="A.csvGo('local')">⬇️ Téléphone</button></div>
+      <div class="btns"><button type="button" class="btn ghost block" onclick="closeSheet()">Annuler</button></div>
       <p class="help" id="csv-status"></p></form>`);
   },
   async csvGo(dest) {

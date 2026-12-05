@@ -200,7 +200,7 @@ html,body{max-width:100%;overflow-x:hidden}
 .seg{display:flex;gap:6px;margin:8px 16px 0;padding:4px;background:var(--card);border:1px solid var(--line);border-radius:18px}
 .seg button{flex:1;border:0;background:none;border-radius:14px;padding:9px 4px;font-size:13px;font-weight:600;color:var(--muted)}
 .seg button.on{background:var(--grad);color:#fff;box-shadow:var(--glow)}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px} .two input{min-width:0}
 .kpis{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:14px 16px 0}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:12px 14px;min-width:0}
 .kpi small{display:block;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.6px}
