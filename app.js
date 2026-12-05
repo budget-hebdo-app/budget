@@ -2,7 +2,7 @@
 /* Budget Hebdo — application de budget hebdomadaire (XPF)
    Données stockées localement (IndexedDB) + sauvegarde Google Drive. */
 
-const APP_VERSION = '2.12.1';
+const APP_VERSION = '2.13.0';
 const DRIVE_FOLDER = 'Budget Hebdo';
 const DRIVE_DATA = 'budget-data.json';
 // Moteur de lecture (Tesseract.js 5.1.1, licence Apache 2.0) hébergé avec l'app, dans le dossier tesseract/
@@ -251,23 +251,32 @@ function chargeDaily(ym) {
    Lignes « saving » du mois budgétaire : sav = 'fixed' (virement programmé, réparti sur tout le mois comme une charge),
    'extra' (épargne exceptionnelle, retirée de sa date à la fin du mois budgétaire),
    'back' (retour d'épargne, ajouté de sa date à la fin du mois budgétaire, donc jusqu'au salaire suivant). */
-const savCfg = () => (S.settings && S.settings.savings) || { amount: 0, day: 1, active: false };
-function savDate(ym) { const p = cycleDay(), d = Math.min(28, Math.max(1, +savCfg().day || 1)); return p === 1 || d < p ? ym + '-' + pad(d) : addMonths(ym, -1) + '-' + pad(d); }
+/* Plusieurs virements mensuels nommés (Épargne, Investissement…) : settings.savLines = [{id, name, amount, day, active}].
+   L'ancien réglage unique (settings.savings) devient la ligne 'main' ; ses lignes de mois sans sid lui appartiennent. */
+function savLines() {
+  if (!S.settings.savLines) { const o = S.settings.savings; S.settings.savLines = o && (o.amount > 0) ? [{ id: 'main', name: 'Épargne', amount: o.amount, day: o.day || 1, active: o.active !== false }] : []; }
+  return S.settings.savLines;
+}
+const savLineOf = i => i.sid || 'main';
+function savDate(ym, day) { const p = cycleDay(), d = Math.min(28, Math.max(1, +day || 1)); return p === 1 || d < p ? ym + '-' + pad(d) : addMonths(ym, -1) + '-' + pad(d); }
 function ensureSaving(ym) {
   if (ym < startYm()) return;
-  const flags = S.settings.savMonths = S.settings.savMonths || {}; if (flags[ym]) return;
-  const c = savCfg(); if (!c.active || !(c.amount > 0)) return;
-  flags[ym] = true;
-  if (!S.monthItems.some(i => i.kind === 'saving' && i.sav === 'fixed' && i.month === ym)) put('monthItems', { id: uid(), month: ym, kind: 'saving', sav: 'fixed', name: 'Épargne programmée', amount: c.amount, date: savDate(ym), auto: true });
-  saveSettings();
-}
-/* Réglage modifié : on répercute sur le mois en cours et les suivants (lignes automatiques seulement) */
-function syncSavings() {
-  const c = savCfg(), cur = curYm(), flags = S.settings.savMonths = S.settings.savMonths || {};
-  S.monthItems.filter(i => i.kind === 'saving' && i.sav === 'fixed' && i.auto && i.month >= cur).forEach(i => {
-    if (c.active && c.amount > 0) put('monthItems', { ...i, amount: c.amount, date: savDate(i.month) }); else remove('monthItems', i.id);
+  const flags = S.settings.savMonths = S.settings.savMonths || {}; let changed = false;
+  savLines().forEach(l => {
+    const key = l.id === 'main' ? ym : ym + '|' + l.id;
+    if (flags[key] || !l.active || !(l.amount > 0)) return;
+    flags[key] = true; changed = true;
+    if (!S.monthItems.some(i => i.kind === 'saving' && i.sav === 'fixed' && i.month === ym && savLineOf(i) === l.id)) put('monthItems', { id: uid(), month: ym, kind: 'saving', sav: 'fixed', sid: l.id, name: l.name, amount: l.amount, date: savDate(ym, l.day), auto: true });
   });
-  Object.keys(flags).filter(ym => ym >= cur && !S.monthItems.some(i => i.kind === 'saving' && i.sav === 'fixed' && i.month === ym)).forEach(ym => delete flags[ym]);
+  if (changed) saveSettings();
+}
+/* Une ligne modifiée ou supprimée : on répercute sur le mois en cours et les suivants (lignes automatiques seulement) */
+function syncSavings(lineId, deleted) {
+  const l = savLines().find(x => x.id === lineId), cur = curYm(), flags = S.settings.savMonths = S.settings.savMonths || {};
+  S.monthItems.filter(i => i.kind === 'saving' && i.sav === 'fixed' && i.auto && i.month >= cur && savLineOf(i) === lineId).forEach(i => {
+    if (!deleted && l && l.active && l.amount > 0) put('monthItems', { ...i, sid: lineId, name: l.name, amount: l.amount, date: savDate(i.month, l.day) }); else remove('monthItems', i.id);
+  });
+  Object.keys(flags).forEach(k => { const [ym, id] = k.split('|'); if ((id || 'main') === lineId && ym >= cur && !S.monthItems.some(i => i.kind === 'saving' && i.sav === 'fixed' && i.month === ym && savLineOf(i) === lineId)) delete flags[k]; });
   saveSettings();
 }
 const savItems = ym => { ensureSaving(ym); return S.monthItems.filter(i => i.kind === 'saving' && i.month === ym); };
@@ -541,8 +550,8 @@ function viewMonth() {
   }
   // Épargne : virements vers l'épargne et retours
   h += `<div class="section"><h2>Épargne <button onclick="A.savingMenu('${ym}')">+ Ajouter</button></h2><div class="list">`;
-  sv.items.sort((a, b) => a.date.localeCompare(b.date)).forEach(i => { const k = SAV[i.sav]; h += `<div class="row" onclick="A.editItem('${i.id}')"><span class="ico" style="--h:${k.hue}">${k.ico}</span><div class="mid"><div>${esc(i.name)}</div><small>le ${fshort(i.date)} · ${k.sub(i)}</small></div><div class="amt ${i.sav === 'back' ? 'pos' : 'neg'}">${i.sav === 'back' ? '+' : '−'}${fmt(i.amount)}</div></div>`; });
-  if (!sv.items.length) h += `<div class="empty">Aucun mouvement d’épargne ce mois-ci.${savCfg().active ? '' : '<br>Règle ton virement mensuel dans Réglages › Épargne.'}</div>`;
+  sv.items.sort((a, b) => a.date.localeCompare(b.date)).forEach(i => { const k = SAV[i.sav]; h += `<div class="row" onclick="A.editItem('${i.id}')"><span class="ico" style="--h:${k.hue}">${i.sav === 'fixed' && /invest/i.test(i.name) ? '📈' : k.ico}</span><div class="mid"><div>${esc(i.name)}</div><small>le ${fshort(i.date)} · ${k.sub(i)}</small></div><div class="amt ${i.sav === 'back' ? 'pos' : 'neg'}">${i.sav === 'back' ? '+' : '−'}${fmt(i.amount)}</div></div>`; });
+  if (!sv.items.length) h += `<div class="empty">Aucun mouvement d’épargne ce mois-ci.${savLines().some(l => l.active) ? '' : '<br>Règle tes virements mensuels dans Réglages › Épargne et investissement.'}</div>`;
   else h += `<div class="row total-row"><span class="ico">🐷</span><div class="mid"><div>Épargne réelle du mois</div><small>${fmt(sv.out)} mis de côté − ${fmt(sv.back)} repris</small></div><div class="amt ${sv.net < 0 ? 'neg' : 'pos'}">${fmt(sv.net)}</div></div>`;
   h += `</div></div>`;
   // Répartition par semaine
@@ -576,11 +585,13 @@ function viewSettings() {
   const tV = S.incomeTypes.filter(t => t.active && t.variable).reduce((s, t) => s + (t.amount || 0), 0);
   h += `<div class="row total-row"><span class="ico">=</span><div class="mid"><div>Solde mensuel de base</div><small>revenus fixes − charges</small></div><div class="amt ${tI - tC < 0 ? 'neg' : 'pos'}">${fmt(tI - tC)}</div></div>`;
   if (tV) h += `<div class="row total-row"><span class="ico">≈</span><div class="mid"><div>Avec les revenus variables</div><small>en comptant leurs montants habituels</small></div><div class="amt ${tI + tV - tC < 0 ? 'neg' : 'pos'}">${fmt(tI + tV - tC)}</div></div>`;
-  const sc = savCfg(), tS = sc.active ? sc.amount || 0 : 0;
+  const tS = savLines().filter(l => l.active).reduce((s, l) => s + (l.amount || 0), 0);
   if (tS) h += `<div class="row total-row"><span class="ico">🐷</span><div class="mid"><div>Après épargne</div><small>revenus fixes − charges − épargne</small></div><div class="amt ${tI - tC - tS < 0 ? 'neg' : 'pos'}">${fmt(tI - tC - tS)}</div></div>`;
   h += `</div><p class="help">Une modification s’applique au mois en cours et aux suivants. Pour un changement ponctuel, modifie la ligne dans l’onglet Mois.</p></div>`;
-  h += `<div class="section"><h2>Épargne</h2><div class="list"><div class="row" onclick="A.savingSet()"><span class="ico" style="--h:150">🐷</span><div class="mid"><div>Épargne programmée${sc.active ? '' : ' (inactive)'}</div><small>${sc.active && sc.amount ? 'virement vers l’épargne le ' + (+sc.day || 1) + ' de chaque mois' : 'touche pour régler ton virement mensuel'}</small></div><div class="amt">${sc.amount ? fmt(sc.amount) : '—'}</div></div></div>
-    <p class="help">Retirée de ton budget comme une charge, mais affichée à part. Une épargne exceptionnelle (prime…) ou un retour d’épargne se saisit avec le bouton <b>+</b>.</p></div>`;
+  h += `<div class="section"><h2>Épargne et investissement <button onclick="A.savLine()">+ Ajouter</button></h2><div class="list">`;
+  savLines().forEach(l => h += `<div class="row" onclick="A.savLine('${l.id}')"><span class="ico" style="--h:150">${/invest/i.test(l.name) ? '📈' : '🐷'}</span><div class="mid"><div>${esc(l.name)}${l.active ? '' : ' (inactif)'}</div><small>virement mensuel</small></div><div class="amt">${fmt(l.amount || 0)}</div></div>`);
+  if (!savLines().length) h += `<div class="empty">Aucun virement mensuel. Touche + Ajouter (ex. Épargne, Investissement).</div>`;
+  h += `</div><p class="help">Chaque virement mensuel est retiré de ton budget comme une charge, mais compté dans ton épargne et affiché à part dans l’onglet Analyse. Une épargne exceptionnelle (prime…) ou un retour d’épargne se saisit avec le bouton <b>+</b>.</p></div>`;
   h += `<div class="section"><h2>Catégories de dépenses <button onclick="A.category()">+ Ajouter</button></h2><div class="list">`;
   S.categories.forEach(c => h += `<div class="row" onclick="A.category('${c.id}')"><span class="ico" style="--h:${catHue(c.id)}">${c.icon}</span><div class="mid"><div>${esc(c.name)}</div><small>${esc((c.keywords || '').split(',').map(k => k.trim()).filter(Boolean).join(', ') || 'aucun mot-clé')}</small></div></div>`);
   h += `</div></div>`;
@@ -647,6 +658,17 @@ function anaData(r) {
   });
   const end = B < today() ? B : today(), days = A > end ? 0 : Math.round((parseD(end) - parseD(A)) / 864e5) + 1;
   return { A, B, exps, spent, byCat, shops: Object.values(shops).sort((a, b) => b.v - a.v), months, days };
+}
+/* Épargne par ligne sur une période : chaque virement mensuel sous son nom, exceptionnelles, retours */
+function anaSavings(r) {
+  const groups = {}, add = (k, label, v, ico) => { const g = groups[k] = groups[k] || { label, v: 0, ico }; g.v += v; };
+  r.months.filter(ym => ym >= startYm()).forEach(ym => savItems(ym).forEach(i => {
+    if (i.sav === 'fixed') { const l = savLines().find(x => x.id === savLineOf(i)); const name = l ? l.name : i.name; add('f|' + savLineOf(i), name, i.amount, /invest/i.test(name) ? '📈' : '🐷'); }
+    else if (i.sav === 'extra') add('x', 'Épargne exceptionnelle', i.amount, '⭐');
+    else add('b', 'Retours d’épargne', -i.amount, '↩️');
+  }));
+  const list = Object.entries(groups).sort((a, b) => (a[0][0] === 'b') - (b[0][0] === 'b') || b[1].v - a[1].v).map(([k, g]) => ({ k, ...g }));
+  return { list, total: list.reduce((s, g) => s + g.v, 0), out: list.reduce((s, g) => s + Math.max(0, g.v), 0) };
 }
 /* Petits outils SVG */
 const svgEsc = esc;
@@ -716,24 +738,40 @@ function viewAnalysis() {
     h += `<div class="section"><h2>Mois par mois</h2><div class="chart-card">${d.months.length > 1 ? legend2('Disponible', 'Dépensé') + bars(groups, 'Disponible et dépensé par mois') + '<div class="tip" aria-live="polite">Touche un mois pour voir le détail</div>' : ''}
       <div class="tbl-wrap"><table class="weeks ana-tbl"><tr><th>Mois</th><th>Revenus</th><th>Charges</th><th>Épargne</th><th>Dépensé</th><th>Reste</th></tr>${d.months.map(m => `<tr><td class="cap"><b>${fdate(m.ym + '-01', { month: 'short', year: '2-digit' })}</b></td><td>${fmt(m.rev)}</td><td>${fmt(m.ch)}</td><td>${fmt(m.sav)}</td><td>${fmt(m.spent)}</td><td class="${m.avail - m.spent < 0 ? 'neg' : 'pos'}"><b>${fmt(m.avail - m.spent)}</b></td></tr>`).join('')}</table></div></div></div>`;
   }
+  // Épargne et investissement, ligne par ligne
+  const as = anaSavings(r);
+  if (as.list.length) h += `<div class="section"><h2>Épargne et investissement</h2><div class="list">${as.list.map(g => `<div class="row"><span class="ico">${g.ico}</span><div class="mid"><div>${esc(g.label)}</div>${g.v > 0 && as.out > 0 ? `<small>${Math.round(g.v / as.out * 100)} % de ce qui a été mis de côté</small>` : ''}</div><div class="amt ${g.v < 0 ? 'neg' : 'pos'}">${g.v < 0 ? '−' + fmt(-g.v) : fmt(g.v)}</div></div>`).join('')}<div class="row total-row"><span class="ico">=</span><div class="mid"><div>Épargne réelle de la période</div></div><div class="amt ${as.total < 0 ? 'neg' : 'pos'}">${fmt(as.total)}</div></div></div></div>`;
   // Commerçants
   if (d.shops.length) h += `<div class="section"><h2>Où part l’argent</h2><div class="list">${d.shops.slice(0, 8).map((o, i) => `<div class="row"><span class="ico">${i + 1}</span><div class="mid"><div>${esc(o.label)}</div><small>${o.n} achat${o.n > 1 ? 's' : ''} · ${esc(catOf(o.cat).name)} · ${Math.round(o.v / d.spent * 100)} %</small></div><div class="amt">${fmt(o.v)}</div></div>`).join('')}</div></div>`;
-  h += `<div class="section noprint"><h2>Exporter</h2><div class="btns"><button class="btn" onclick="A.anaPdf()">📄 Rapport PDF</button><button class="btn ghost" onclick="A.anaCsv()">📊 Fichier CSV</button></div><p class="help">PDF : choisis « Enregistrer au format PDF » comme imprimante. CSV : s’ouvre dans Excel ou Google Sheets (liste des dépenses + récapitulatif par mois).</p></div>`;
+  h += `<div class="section noprint"><h2>Exporter</h2><div class="btns"><button class="btn" onclick="A.anaPdf()">📄 Rapport PDF</button><button class="btn ghost" onclick="A.anaCsv()">📊 Export CSV</button></div><p class="help">PDF : choisis « Enregistrer au format PDF » comme imprimante. CSV : tu choisis les dates, puis tu le télécharges ou tu l’envoies sur Google Drive (dossier « ${DRIVE_FOLDER} › Exports ») ; il s’ouvre dans Excel ou Google Sheets.</p></div>`;
   return h;
 }
 /* Toucher un élément d'un graphique : son détail s'affiche sous le graphique */
 document.addEventListener('click', e => { const m = e.target.closest && e.target.closest('[data-tip]'); if (!m) return; const card = m.closest('.chart-card'); if (!card) return; card.querySelectorAll('.sel').forEach(x => x.classList.remove('sel')); m.classList.add('sel'); const t = card.querySelector('.tip'); if (t) t.textContent = m.dataset.tip; });
-function csvExport() {
-  const r = anaRange(), d = anaData(r), q = v => { v = String(v ?? ''); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  const L = [['Budget Hebdo — export', r.label], [], ['Dépenses'], ['Date', 'Montant (F CFP)', 'Catégorie', 'Description', 'Photo']];
-  d.exps.slice().sort((a, b) => a.date.localeCompare(b.date)).forEach(e => L.push([e.date.split('-').reverse().join('/'), e.amount, catOf(e.categoryId).name, e.note || '', e.photoId ? 'oui' : '']));
+/* CSV d'une période (dates libres) : dépenses, catégories, épargne, récapitulatif par mois budgétaire */
+function csvBuild(r) {
+  const d = anaData(r), q = v => { v = String(v ?? ''); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  const L = [['Budget Hebdo — export', r.label], [], ['Dépenses'], ['Date', 'Montant (F CFP)', 'Catégorie', 'Description', 'Étalée sur le mois', 'Photo']];
+  d.exps.slice().sort((a, b) => a.date.localeCompare(b.date)).forEach(e => L.push([e.date.split('-').reverse().join('/'), e.amount, catOf(e.categoryId).name, e.note || '', e.spread ? 'oui' : '', e.photoId ? 'oui' : '']));
   L.push(['Total', d.spent], [], ['Par catégorie'], ['Catégorie', 'Montant (F CFP)', 'Part (%)']);
   Object.entries(d.byCat).sort((a, b) => b[1] - a[1]).forEach(([id, v]) => L.push([catOf(id).name, v, Math.round(v / d.spent * 100)]));
+  const as = anaSavings(r); if (as.list.length) { L.push([], ['Épargne et investissement'], ['Ligne', 'Montant (F CFP)']); as.list.forEach(g => L.push([g.label, g.v])); L.push(['Épargne réelle', as.total]); }
   L.push([], ['Récapitulatif par mois budgétaire'], ['Mois', 'Période', 'Revenus', 'Charges', 'Épargne nette', 'Disponible', 'Dépensé', 'Reste']);
   d.months.forEach(m => L.push([fmonth(m.ym), cycleStart(m.ym).split('-').reverse().join('/') + ' – ' + cycleEnd(m.ym).split('-').reverse().join('/'), m.rev, m.ch, m.sav, m.avail, m.spent, m.avail - m.spent]));
   const txt = '﻿' + L.map(row => row.map(q).join(';')).join('\r\n');
-  const name = `budget-hebdo-${d.A}-au-${d.B}.csv`, file = new Blob([txt], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click(); toast('Fichier ' + name + ' enregistré dans Téléchargements', 4000);
+  return { name: `budget-hebdo-${d.A}-au-${d.B}.csv`, blob: new Blob([txt], { type: 'text/csv;charset=utf-8' }) };
+}
+function csvExport(r) {
+  const { name, blob } = csvBuild(r || anaRange());
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); toast('Fichier ' + name + ' enregistré dans Téléchargements', 4000);
+}
+/* Envoi du CSV dans « Budget Hebdo / Exports » sur Google Drive (remplace un fichier du même nom) */
+async function csvToDrive(r) {
+  const { name, blob } = csvBuild(r);
+  const folder = await gFolder(), dir = await gSubFolder(folder, DRIVE_EXPORTS);
+  const ex = await gFind(`name='${name}' and '${dir}' in parents and trashed=false`);
+  await gUpload(ex ? { name } : { name, mimeType: 'text/csv', parents: [dir] }, blob, ex && ex.id);
+  return name;
 }
 
 /* ---------- Feuille modale ---------- */
@@ -1203,6 +1241,12 @@ async function gFolder() {
 }
 /* Sous-dossier « Tickets » du dossier Budget Hebdo : toutes les photos y sont rangées */
 const DRIVE_TICKETS = 'Tickets';
+const DRIVE_EXPORTS = 'Exports';
+async function gSubFolder(parent, name) {
+  let f = await gFind(`name='${name}' and '${parent}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
+  if (!f) f = await (await gf(`${DAPI}?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', parents: [parent] }) })).json();
+  return f.id;
+}
 async function gTicketsFolder(parent) {
   let f = await gFind(`name='${DRIVE_TICKETS}' and '${parent}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`);
   if (!f) f = await (await gf(`${DAPI}?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: DRIVE_TICKETS, mimeType: 'application/vnd.google-apps.folder', parents: [parent] }) })).json();
@@ -1389,14 +1433,16 @@ const A = {
       { typeId: t0.id, amount: t0.variable ? (t0.amount || '') : t0.amount, date: t0.variable ? d : pStart(incKeyFor(t0, ym), incDay(t0)) },
       v => { if (v.amount <= 0) { toast('Indique un montant'); return false; } const t = S.incomeTypes.find(x => x.id === v.typeId); const dt = v.date || today(); put('monthItems', { id: uid(), month: isSliding(t) ? dt.slice(0, 7) : pOf(dt, incDay(t)), kind: 'income', typeId: v.typeId, name: t.name, amount: v.amount, date: dt, auto: false }); toast('Revenu ajouté, semaines recalculées'); });
   },
-  savingSet() {
-    const c = savCfg();
-    form('Épargne programmée', [
-      { k: 'amount', l: 'Montant viré chaque mois vers l’épargne (F CFP)', t: 'money' },
-      { k: 'day', l: 'Jour du virement', t: 'select', o: Array.from({ length: 28 }, (_, i) => ({ v: String(i + 1), l: 'Le ' + (i + 1) + (i ? '' : 'er') + ' du mois' })), help: 'Sert au solde estimé du compte bancaire. Pour ton budget, le montant est retiré sur tout le mois budgétaire, comme une charge fixe.' },
-      { k: 'active', l: 'Active', t: 'chk', help: 'Un mois sans virement ou avec un autre montant : modifie ou supprime la ligne dans l’onglet Mois.' }],
-      { amount: c.amount || '', day: String(c.day || 1), active: c.amount ? c.active : true },
-      v => { S.settings.savings = { amount: v.amount, day: +v.day, active: v.active }; syncSavings(); toast('Épargne programmée enregistrée'); });
+  savingSet() { A.savLine(savLines()[0] && savLines()[0].id); },
+  savLine(id) {
+    const l = id ? savLines().find(x => x.id === id) : { id: uid(), name: '', amount: '', day: 1, active: true };
+    form(id ? 'Virement mensuel — ' + l.name : 'Nouveau virement mensuel', [
+      { k: 'name', l: 'Nom', ph: 'ex. Épargne, Investissement' },
+      { k: 'amount', l: 'Montant mensuel (F CFP)', t: 'money' },
+      { k: 'active', l: 'Actif', t: 'chk', help: 'Un mois sans virement ou avec un autre montant : modifie ou supprime la ligne dans l’onglet Mois.' }],
+      l,
+      v => { if (!v.name) { toast('Nom requis'); return false; } const n = { ...l, name: v.name, amount: v.amount, active: v.active }; const list = savLines(); const i = list.findIndex(x => x.id === n.id); if (i >= 0) list[i] = n; else list.push(n); syncSavings(n.id); toast('Virement mensuel enregistré'); },
+      id ? () => { S.settings.savLines = savLines().filter(x => x.id !== id); syncSavings(id, true); } : null);
   },
   savingMenu(ym) {
     sheet(`<h3>Épargne</h3><div class="choice">
@@ -1521,7 +1567,22 @@ const A = {
   anaPeriod(p) { ui.ana.p = p; if (p === 'custom' && !ui.ana.from) { const r = anaRange({ p: 'month', ym: ui.ana.ym }); ui.ana.from = r.A; ui.ana.to = today() < r.B ? today() : r.B; } render(); },
   anaMove(n) { ui.ana.ym = addMonths(ui.ana.ym || curYm(), n * ({ month: 1, '3m': 3, year: 12 }[ui.ana.p] || 1)); render(); },
   anaDates(a, b) { if (a) ui.ana.from = a; if (b) ui.ana.to = b; if (ui.ana.from > ui.ana.to) [ui.ana.from, ui.ana.to] = [ui.ana.to, ui.ana.from]; render(); },
-  anaCsv() { try { csvExport(); } catch (e) { alert('Export impossible : ' + e.message); } },
+  anaCsv() {
+    const r = anaRange(), A0 = r.A < S.settings.startDate ? S.settings.startDate : r.A, B0 = r.B > today() ? today() : r.B;
+    sheet(`<h3>Export CSV</h3><form id="csvf">
+      <div class="two"><label class="f"><span>Du</span><input type="date" name="from" value="${A0}"></label><label class="f"><span>Au</span><input type="date" name="to" value="${B0 < A0 ? A0 : B0}"></label></div>
+      <p class="help">Dépenses de ces dates, totaux par catégorie, épargne et récapitulatif des mois budgétaires concernés.</p>
+      <div class="btns"><button type="button" class="btn" onclick="A.csvGo('drive')">☁️ Envoyer sur Google Drive</button></div>
+      <div class="btns"><button type="button" class="btn ghost" onclick="A.csvGo('local')">⬇️ Télécharger sur le téléphone</button><button type="button" class="btn ghost" onclick="closeSheet()">Annuler</button></div>
+      <p class="help" id="csv-status"></p></form>`);
+  },
+  async csvGo(dest) {
+    const f = $('#csvf'); let a = f.from.value, b = f.to.value; if (!a || !b) { toast('Choisis les deux dates'); return; } if (a > b) [a, b] = [b, a];
+    const r = anaRange({ p: 'custom', from: a, to: b }), st = $('#csv-status');
+    if (dest === 'local') { try { csvExport(r); closeSheet(); } catch (e) { alert('Export impossible : ' + e.message); } return; }
+    try { st.textContent = 'Connexion à Google…'; const name = await csvToDrive(r); closeSheet(); toast('✅ ' + name + ' envoyé sur Google Drive (' + DRIVE_FOLDER + ' › ' + DRIVE_EXPORTS + ')', 5000); }
+    catch (e) { console.error(e); st.textContent = '❌ ' + e.message; }
+  },
   anaPdf() { document.title = 'Budget Hebdo - Analyse ' + anaRange().label; setTimeout(() => { window.print(); setTimeout(() => document.title = 'Budget Hebdo', 1500); }, 50); },
   contractSame(id) { const t = S.chargeTypes.find(x => x.id === id); if (!t) return; put('chargeTypes', { ...t, annivAck: nextAnniv(t) }); toast('Noté : tarif inchangé cette année'); render(); },
   category(id) {
