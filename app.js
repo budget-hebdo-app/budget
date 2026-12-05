@@ -2,7 +2,7 @@
 /* Budget Hebdo — application de budget hebdomadaire (XPF)
    Données stockées localement (IndexedDB) + sauvegarde Google Drive. */
 
-const APP_VERSION = '2.15.0';
+const APP_VERSION = '2.15.2';
 const DRIVE_FOLDER = 'Budget Hebdo';
 const DRIVE_DATA = 'budget-data.json';
 // Moteur de lecture (Tesseract.js 5.1.1, licence Apache 2.0) hébergé avec l'app, dans le dossier tesseract/
@@ -105,7 +105,7 @@ const cycleOf = s => pOf(s, cycleDay());
 const dayIdx = (s, ym) => pIdx(s, ym, cycleDay());
 const inCycle = (s, ym) => !!s && s >= cycleStart(ym) && s <= cycleEnd(ym);
 /* Chaque revenu a sa propre période (ex. salaire du 25 au 24, revenu complémentaire du 1er au 30/31) */
-const isSliding = t => !!t && t.periodDay === 0; // période glissante : 1 mois à partir de la date saisie
+const isSliding = t => !!t && t.periodDay === 0; // période glissante : 1 mois à partir de la date de prise en compte
 const incDay = t => isSliding(t) ? 1 : Math.min(28, Math.max(1, +((t && t.periodDay) || cycleDay())));
 /* Même jour le mois suivant (31 jan → 28/29 fév) */
 const addMonthDate = (s, n) => { const [y, m, d] = s.split('-').map(Number); const last = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate(); return ymd(new Date(Date.UTC(y, m - 1 + n, Math.min(d, last)))); };
@@ -420,7 +420,11 @@ function banners() {
 /* Revenus variables pas encore saisis ce mois-ci, mais dont l'estimation doit être comptée */
 const incKeyFor = (t, ym) => pOf(ym === curYm() ? today() : cycleEnd(ym), incDay(t)); // période du revenu à saisir pour ce mois budgétaire
 const incRef = ym => ym === curYm() ? today() : cycleEnd(ym);
-const hasEntry = (t, ym) => isSliding(t) ? (slideCovers(t, incRef(ym)) || slideItems(t).some(i => i.date > incRef(ym) && i.date <= cycleEnd(ym))) : S.monthItems.some(i => i.kind === 'income' && i.month === incKeyFor(t, ym) && i.typeId === t.id);
+/* Un revenu variable est « saisi » pour ce mois si : sa période en cours a une saisie, ou une saisie arrive plus tard dans ce mois budgétaire,
+   ou (période fixe) sa période en cours a commencé avant le début du suivi (rien à saisir pour elle). */
+const laterEntry = (t, ym) => S.monthItems.some(i => i.kind === 'income' && i.typeId === t.id && i.date > incRef(ym) && i.date <= cycleEnd(ym));
+const hasEntry = (t, ym) => isSliding(t) ? (slideCovers(t, incRef(ym)) || laterEntry(t, ym))
+  : (S.monthItems.some(i => i.kind === 'income' && i.month === incKeyFor(t, ym) && i.typeId === t.id) || laterEntry(t, ym) || pStart(incKeyFor(t, ym), incDay(t)) < S.settings.startDate);
 function estimatesFor(ym) {
   if (ym < startYm()) return [];
   return S.incomeTypes.filter(t => t.active && t.variable && t.estimate && t.amount > 0 && !hasEntry(t, ym));
@@ -582,7 +586,7 @@ function viewSettings() {
   const st = S.settings;
   let h = `<header class="topbar"><button class="nav-btn" onclick="go('week')" aria-label="Retour à l’accueil">‹</button><div class="tb-mid"><div class="wk-title">Réglages</div><div class="wk-sub">Revenus, charges, catégories et sauvegarde</div></div><span class="nav-spacer"></span></header>`;
   h += `<div class="section"><h2>Types de revenus <button onclick="A.incomeType()">+ Ajouter</button></h2><div class="list">`;
-  S.incomeTypes.forEach(t => h += `<div class="row" onclick="A.incomeType('${t.id}')"><span class="ico">💶</span><div class="mid"><div>${esc(t.name)}${t.active ? '' : ' (inactif)'}</div><small>${t.variable ? (t.estimate ? 'Variable · estimation comptée' : 'Variable · compté à réception') : 'Fixe'} · ${isSliding(t) ? '1 mois à partir de la date saisie' : incDay(t) === 1 ? 'du 1er à la fin du mois' : 'du ' + incDay(t) + ' au ' + (incDay(t) - 1)}</small></div><div class="amt">${t.variable ? (t.amount ? '≈ ' + fmt(t.amount) : '—') : fmt(t.amount)}</div></div>`);
+  S.incomeTypes.forEach(t => h += `<div class="row" onclick="A.incomeType('${t.id}')"><span class="ico">💶</span><div class="mid"><div>${esc(t.name)}${t.active ? '' : ' (inactif)'}</div><small>${t.variable ? (t.estimate ? 'Variable · estimation comptée' : 'Variable · compté à réception') : 'Fixe'} · ${isSliding(t) ? '1 mois à partir de la date de prise en compte' : incDay(t) === 1 ? 'du 1er à la fin du mois' : 'du ' + incDay(t) + ' au ' + (incDay(t) - 1)}</small></div><div class="amt">${t.variable ? (t.amount ? '≈ ' + fmt(t.amount) : '—') : fmt(t.amount)}</div></div>`);
   h += `</div></div><div class="section"><h2>Charges <button onclick="A.chargeType()">+ Ajouter</button></h2><div class="list">`;
   S.chargeTypes.forEach(t => h += `<div class="row" onclick="A.chargeType('${t.id}')"><span class="ico" style="--h:20">${t.variable ? '🧾' : '📄'}</span><div class="mid"><div>${esc(t.name)}${t.active ? '' : ' (inactif)'}</div><small>${t.variable ? 'Variable · facture saisie au prélèvement' : (isContract(t) && t.anniv ? 'Contrat annuel · échéance le ' + fshort(nextAnniv(t)) : 'Fixe') + (+t.day ? ' · prélevé le ' + t.day : '')}</small></div><div class="amt">${t.variable ? (t.amount ? '≈ ' + fmt(t.amount) : '—') : fmt(amountFor(t, curYm()))}</div></div>`);
   const tI = S.incomeTypes.filter(t => t.active && !t.variable).reduce((s, t) => s + t.amount, 0), tC = S.chargeTypes.filter(t => t.active).reduce((s, t) => s + amountFor(t, curYm()), 0);
@@ -1446,7 +1450,7 @@ const A = {
     form('Revenu reçu — ' + fmonth(ym), [
       { k: 'typeId', l: 'Type de revenu', t: 'select', o: types.map(t => ({ v: t.id, l: t.name })) },
       { k: 'amount', l: 'Montant reçu (F CFP)', t: 'money' },
-      { k: 'date', l: 'Compté à partir du', t: 'date', help: 'Le montant est réparti à partir de cette date jusqu’à la fin de la période de ce revenu (réglée dans Réglages). Tu peux mettre la date de facturation si le montant est déjà connu, même si le virement arrive plus tard.' }],
+      { k: 'date', l: 'Date de prise en compte', t: 'date', help: 'Le montant est réparti à partir de cette date jusqu’à la fin de la période de ce revenu (réglée dans Réglages). Tu peux mettre la date de facturation si le montant est déjà connu, même si le virement arrive plus tard.' }],
       { typeId: t0.id, amount: t0.variable ? (t0.amount || '') : t0.amount, date: t0.variable ? d : pStart(incKeyFor(t0, ym), incDay(t0)) },
       v => { if (v.amount <= 0) { toast('Indique un montant'); return false; } const t = S.incomeTypes.find(x => x.id === v.typeId); const dt = v.date || today(); put('monthItems', { id: uid(), month: isSliding(t) ? dt.slice(0, 7) : pOf(dt, incDay(t)), kind: 'income', typeId: v.typeId, name: t.name, amount: v.amount, date: dt, auto: false }); toast('Revenu ajouté, semaines recalculées'); });
   },
@@ -1517,7 +1521,7 @@ const A = {
   editItem(id) {
     const it = S.monthItems.find(i => i.id === id);
     const fields = [{ k: 'amount', l: 'Montant (F CFP)', t: 'money' }];
-    if (it.kind === 'income') fields.push({ k: 'date', l: 'Compté à partir du', t: 'date', help: 'Réparti à partir de cette date jusqu’à la fin de la période de ce revenu.' });
+    if (it.kind === 'income') fields.push({ k: 'date', l: 'Date de prise en compte', t: 'date', help: 'Réparti à partir de cette date jusqu’à la fin de la période de ce revenu.' });
     if (it.kind === 'charge') fields.push({ k: 'date', l: 'Date du prélèvement', t: 'date', help: it.bill ? 'La facture compte dans le mois budgétaire de son prélèvement.' : 'Pour ce mois seulement. La charge reste répartie sur tout le mois budgétaire ; la date sert au solde du compte et au rapprochement bancaire.' });
     if (it.kind === 'saving') fields.push({ k: 'date', l: 'Date du virement', t: 'date', help: it.sav === 'fixed' ? 'Ce montant ne vaut que pour ce mois. Pour changer tous les mois, va dans Réglages › Épargne. Supprime la ligne s’il n’y a pas de virement ce mois-ci.' : 'Compté de cette date jusqu’à la fin du mois budgétaire.' }, { k: 'name', l: 'Libellé' });
     form(it.name + ' — ' + fmonth(it.month), fields, it,
@@ -1534,7 +1538,7 @@ const A = {
       { k: 'variable', l: 'Montant variable (je saisis le montant réel chaque mois à réception)', t: 'chk' },
       { k: 'amount', l: 'Montant mensuel (fixe) ou montant habituel (variable)', t: 'money' },
       { k: 'estimate', l: 'Si variable : compter ce montant habituel en attendant le montant réel', t: 'chk', help: 'Décoché (prudent) : le revenu variable n’est compté qu’une fois reçu et saisi. Coché : le montant habituel est compté dès le début du mois, puis remplacé par le montant réel.' },
-      { k: 'periodDay', l: 'Période couverte par ce revenu', t: 'select', o: [{ v: '0', l: 'Glissante : 1 mois à partir de la date saisie' }, ...Array.from({ length: 28 }, (_, i) => ({ v: String(i + 1), l: i === 0 ? 'Du 1er à la fin du mois' : `Du ${i + 1} au ${i} du mois suivant` }))], help: 'Glissante (conseillé pour un revenu facturé) : saisi le 2, il couvre du 2 au 1er du mois suivant (ou jusqu’à la veille de la saisie suivante si elle arrive plus tôt) ; saisi le 10, du 10 au 9. Fixe (ex. salaire versé le 25) : « du 25 au 24 ».' },
+      { k: 'periodDay', l: 'Période couverte par ce revenu', t: 'select', o: [{ v: '0', l: 'Glissante : 1 mois à partir de la date de prise en compte' }, ...Array.from({ length: 28 }, (_, i) => ({ v: String(i + 1), l: i === 0 ? 'Du 1er à la fin du mois' : `Du ${i + 1} au ${i} du mois suivant` }))], help: 'Glissante : chaque montant compte pendant 1 mois à partir de sa date de prise en compte (le champ « Date de prise en compte » de la saisie, pas le jour où tu le tapes). Prise en compte le 15 → du 15 au 14 du mois suivant, ou jusqu’à la veille de la prise en compte suivante si elle arrive plus tôt. Fixe (ex. salaire versé le 25) : « du 25 au 24 ».' },
       { k: 'active', l: 'Actif', t: 'chk' }], { ...t, periodDay: isSliding(t) ? '0' : String(incDay(t)) },
       v => { if (!v.name) { toast('Nom requis'); return false; } const n = { ...t, ...v, periodDay: +v.periodDay }; put('incomeTypes', n); syncType('income', n); },
       id ? () => { syncType('income', t, true); remove('incomeTypes', id); } : null);
