@@ -2,7 +2,7 @@
 /* Budget Hebdo — application de budget hebdomadaire (XPF)
    Données stockées localement (IndexedDB) + sauvegarde Google Drive. */
 
-const APP_VERSION = '2.13.1';
+const APP_VERSION = '2.15.0';
 const DRIVE_FOLDER = 'Budget Hebdo';
 const DRIVE_DATA = 'budget-data.json';
 // Moteur de lecture (Tesseract.js 5.1.1, licence Apache 2.0) hébergé avec l'app, dans le dossier tesseract/
@@ -166,12 +166,15 @@ function contractsDue() {
     return !(t.rates || []).some(r => r.from >= addDays(N, -90) && r.set);
   });
 }
+/* Jour de prélèvement d'une charge fixe : la date de ce jour à l'intérieur du mois budgétaire ym (sinon le début du mois budgétaire) */
+function dayInCycle(ym, d) { const p = cycleDay(), m = p === 1 || d < p ? ym : addMonths(ym, -1); return m + '-' + pad(Math.min(d, daysInMonth(m))); }
+const chargeDate = (t, ym) => t && +t.day ? dayInCycle(ym, +t.day) : cycleStart(ym);
 /* Crée les lignes du mois (revenus fixes + charges) à partir des types, une seule fois par mois */
 function ensureMonth(ym) {
   if (ym < startYm()) return false;
   if (S.settings.months[ym]) return true;
   S.settings.months[ym] = true;
-  S.chargeTypes.filter(t => t.active && !t.variable && amountFor(t, ym) > 0).forEach(t => put('monthItems', { id: uid(), month: ym, kind: 'charge', typeId: t.id, name: t.name, amount: amountFor(t, ym), date: cycleStart(ym), auto: true }));
+  S.chargeTypes.filter(t => t.active && !t.variable && amountFor(t, ym) > 0).forEach(t => put('monthItems', { id: uid(), month: ym, kind: 'charge', typeId: t.id, name: t.name, amount: amountFor(t, ym), date: chargeDate(t, ym), dday: !!+t.day, auto: true }));
   saveSettings();
   return true;
 }
@@ -202,8 +205,8 @@ function syncType(kind, t, deleted, fromYm) {
     const autoIt = items.find(i => i.auto);
     const amt = amountFor(t, ym), wanted = !deleted && t.active && !t.variable && amt > 0;
     if (wanted) {
-      if (autoIt) put('monthItems', { ...autoIt, amount: amt, name: t.name });
-      else if (!items.length) put('monthItems', { id: uid(), month: ym, kind, typeId: t.id, name: t.name, amount: amt, date: cycleStart(ym), auto: true });
+      if (autoIt) put('monthItems', { ...autoIt, amount: amt, name: t.name, date: chargeDate(t, ym), dday: !!+t.day });
+      else if (!items.length) put('monthItems', { id: uid(), month: ym, kind, typeId: t.id, name: t.name, amount: amt, date: chargeDate(t, ym), dday: !!+t.day, auto: true });
     } else if (autoIt) remove('monthItems', autoIt.id);
     items.filter(i => !i.auto && !deleted).forEach(i => { if (i.name !== t.name) put('monthItems', { ...i, name: t.name }); });
   });
@@ -380,11 +383,12 @@ function accountState() {
   const charges = [];
   for (let ym = cycleOf(D); cycleStart(ym) <= T; ym = addMonths(ym, 1)) {
     const cs = cycleStart(ym); if (!(cs > D || (a.pendingCharges && ym === cycleOf(D)))) continue;
-    ensureMonth(ym); const tot = S.monthItems.filter(i => i.month === ym && i.kind === 'charge' && !i.bill).reduce((s, i) => s + i.amount, 0);
+    ensureMonth(ym); const tot = S.monthItems.filter(i => i.month === ym && i.kind === 'charge' && !i.bill && !i.dday).reduce((s, i) => s + i.amount, 0);
     if (tot) charges.push({ ym, amount: tot });
   }
-  // factures (charges variables) : déduites le jour du prélèvement
-  const bills = S.monthItems.filter(i => i.kind === 'charge' && i.bill && i.date > D && i.date <= T).sort((x, y) => x.date.localeCompare(y.date));
+  // factures, échéances et charges avec un jour de prélèvement : déduites à leur date
+  for (let ym = cycleOf(D); cycleStart(ym) <= T; ym = addMonths(ym, 1)) ensureMonth(ym);
+  const bills = S.monthItems.filter(i => i.kind === 'charge' && (i.bill || i.dday) && i.date > D && i.date <= T).sort((x, y) => x.date.localeCompare(y.date));
   bills.forEach(i => charges.push({ bill: true, plan: i.plan, name: i.name, date: i.date, amount: i.amount }));
   for (let ym = cycleOf(D); cycleStart(ym) <= T; ym = addMonths(ym, 1)) ensureSaving(ym);
   const savings = S.monthItems.filter(i => i.kind === 'saving' && i.date > D && i.date <= T).sort((x, y) => x.date.localeCompare(y.date));
@@ -416,7 +420,7 @@ function banners() {
 /* Revenus variables pas encore saisis ce mois-ci, mais dont l'estimation doit être comptée */
 const incKeyFor = (t, ym) => pOf(ym === curYm() ? today() : cycleEnd(ym), incDay(t)); // période du revenu à saisir pour ce mois budgétaire
 const incRef = ym => ym === curYm() ? today() : cycleEnd(ym);
-const hasEntry = (t, ym) => isSliding(t) ? slideCovers(t, incRef(ym)) : S.monthItems.some(i => i.kind === 'income' && i.month === incKeyFor(t, ym) && i.typeId === t.id);
+const hasEntry = (t, ym) => isSliding(t) ? (slideCovers(t, incRef(ym)) || slideItems(t).some(i => i.date > incRef(ym) && i.date <= cycleEnd(ym))) : S.monthItems.some(i => i.kind === 'income' && i.month === incKeyFor(t, ym) && i.typeId === t.id);
 function estimatesFor(ym) {
   if (ym < startYm()) return [];
   return S.incomeTypes.filter(t => t.active && t.variable && t.estimate && t.amount > 0 && !hasEntry(t, ym));
@@ -538,7 +542,7 @@ function viewMonth() {
   h += `</div></div><div class="section"><h2>Charges <button onclick="A.chargeMenu('${ym}')">+ Ajouter</button></h2><div class="list">`;
   ch.sort((a, b) => b.amount - a.amount).forEach(i => h += i.estimate
     ? `<div class="row" onclick="A.addBill('${ym}','${i.typeId}')"><span class="ico" style="--h:20">⏳</span><div class="mid"><div>${esc(i.name)} (estimation)</div><small class="pending">Facture pas encore saisie — touche pour la saisir</small></div><div class="amt neg">≈ −${fmt(i.amount)}</div></div>`
-    : `<div class="row" onclick="A.editItem('${i.id}')"><span class="ico" style="--h:20">${i.plan ? '📆' : i.bill ? '🧾' : '📄'}</span><div class="mid"><div>${esc(i.name)}</div>${i.bill ? `<small>${i.plan ? 'échéance' : 'facture'} prélevée le ${fshort(i.date)}</small>` : ''}</div><div class="amt neg">−${fmt(i.amount)}</div></div>`);
+    : `<div class="row" onclick="A.editItem('${i.id}')"><span class="ico" style="--h:20">${i.plan ? '📆' : i.bill ? '🧾' : '📄'}</span><div class="mid"><div>${esc(i.name)}</div>${i.bill ? `<small>${i.plan ? 'échéance' : 'facture'} prélevée le ${fshort(i.date)}</small>` : i.dday ? `<small>prélevée le ${fshort(i.date)}</small>` : ''}</div><div class="amt neg">−${fmt(i.amount)}</div></div>`);
   billsPending(ym).filter(t => !(t.amount > 0)).forEach(t => h += `<div class="row" onclick="A.addBill('${ym}','${t.id}')"><span class="ico" style="--h:20">⏳</span><div class="mid"><div>${esc(t.name)}</div><small class="pending">En attente — touche pour saisir la facture</small></div><div class="amt">—</div></div>`);
   if (!ch.length) h += `<div class="empty">Aucune charge fixe ce mois-ci.</div>`;
   h += `</div></div>`;
@@ -580,7 +584,7 @@ function viewSettings() {
   h += `<div class="section"><h2>Types de revenus <button onclick="A.incomeType()">+ Ajouter</button></h2><div class="list">`;
   S.incomeTypes.forEach(t => h += `<div class="row" onclick="A.incomeType('${t.id}')"><span class="ico">💶</span><div class="mid"><div>${esc(t.name)}${t.active ? '' : ' (inactif)'}</div><small>${t.variable ? (t.estimate ? 'Variable · estimation comptée' : 'Variable · compté à réception') : 'Fixe'} · ${isSliding(t) ? '1 mois à partir de la date saisie' : incDay(t) === 1 ? 'du 1er à la fin du mois' : 'du ' + incDay(t) + ' au ' + (incDay(t) - 1)}</small></div><div class="amt">${t.variable ? (t.amount ? '≈ ' + fmt(t.amount) : '—') : fmt(t.amount)}</div></div>`);
   h += `</div></div><div class="section"><h2>Charges <button onclick="A.chargeType()">+ Ajouter</button></h2><div class="list">`;
-  S.chargeTypes.forEach(t => h += `<div class="row" onclick="A.chargeType('${t.id}')"><span class="ico" style="--h:20">${t.variable ? '🧾' : '📄'}</span><div class="mid"><div>${esc(t.name)}${t.active ? '' : ' (inactif)'}</div><small>${t.variable ? 'Variable · facture saisie au prélèvement' : isContract(t) && t.anniv ? 'Contrat annuel · échéance le ' + fshort(nextAnniv(t)) : 'Fixe'}</small></div><div class="amt">${t.variable ? (t.amount ? '≈ ' + fmt(t.amount) : '—') : fmt(amountFor(t, curYm()))}</div></div>`);
+  S.chargeTypes.forEach(t => h += `<div class="row" onclick="A.chargeType('${t.id}')"><span class="ico" style="--h:20">${t.variable ? '🧾' : '📄'}</span><div class="mid"><div>${esc(t.name)}${t.active ? '' : ' (inactif)'}</div><small>${t.variable ? 'Variable · facture saisie au prélèvement' : (isContract(t) && t.anniv ? 'Contrat annuel · échéance le ' + fshort(nextAnniv(t)) : 'Fixe') + (+t.day ? ' · prélevé le ' + t.day : '')}</small></div><div class="amt">${t.variable ? (t.amount ? '≈ ' + fmt(t.amount) : '—') : fmt(amountFor(t, curYm()))}</div></div>`);
   const tI = S.incomeTypes.filter(t => t.active && !t.variable).reduce((s, t) => s + t.amount, 0), tC = S.chargeTypes.filter(t => t.active).reduce((s, t) => s + amountFor(t, curYm()), 0);
   const tV = S.incomeTypes.filter(t => t.active && t.variable).reduce((s, t) => s + (t.amount || 0), 0);
   h += `<div class="row total-row"><span class="ico">=</span><div class="mid"><div>Solde mensuel de base</div><small>revenus fixes − charges</small></div><div class="amt ${tI - tC < 0 ? 'neg' : 'pos'}">${fmt(tI - tC)}</div></div>`;
@@ -748,12 +752,25 @@ function viewAnalysis() {
 }
 /* Toucher un élément d'un graphique : son détail s'affiche sous le graphique */
 document.addEventListener('click', e => { const m = e.target.closest && e.target.closest('[data-tip]'); if (!m) return; const card = m.closest('.chart-card'); if (!card) return; card.querySelectorAll('.sel').forEach(x => x.classList.remove('sel')); m.classList.add('sel'); const t = card.querySelector('.tip'); if (t) t.textContent = m.dataset.tip; });
+const CARD_DELAY = 2; // une dépense par carte est en général débitée 2 jours après l'achat
 /* CSV d'une période (dates libres) : dépenses, catégories, épargne, récapitulatif par mois budgétaire */
 function csvBuild(r) {
   const d = anaData(r), q = v => { v = String(v ?? ''); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
   const L = [['Budget Hebdo — export', r.label], [], ['Dépenses'], ['Date', 'Montant (F CFP)', 'Catégorie', 'Description', 'Étalée sur le mois', 'Photo']];
   d.exps.slice().sort((a, b) => a.date.localeCompare(b.date)).forEach(e => L.push([e.date.split('-').reverse().join('/'), e.amount, catOf(e.categoryId).name, e.note || '', e.spread ? 'oui' : '', e.photoId ? 'oui' : '']));
-  L.push(['Total', d.spent], [], ['Par catégorie'], ['Catégorie', 'Montant (F CFP)', 'Part (%)']);
+  L.push(['Total', d.spent]);
+  // Tous les mouvements datés, pour le rapprochement avec le relevé bancaire (une ligne par mouvement, + = entrée, − = sortie)
+  L.push([], ['Mouvements pour rapprochement bancaire (+ entrée, − sortie)'], ['Date (application)', 'Débit estimé', 'Type', 'Libellé', 'Catégorie', 'Montant (F CFP)', 'Remarque']);
+  const fr = x => x.split('-').reverse().join('/'), mv = [];
+  d.exps.forEach(e => mv.push([e.date, addDays(e.date, CARD_DELAY), e.spread ? 'Dépense étalée' : 'Dépense', e.note || catOf(e.categoryId).name, catOf(e.categoryId).name, -e.amount, 'carte : débit en général à J+' + CARD_DELAY]));
+  S.monthItems.filter(i => i.date >= d.A && i.date <= d.B && ['income', 'charge', 'saving'].includes(i.kind)).forEach(i => {
+    if (i.kind === 'income') mv.push([i.date, i.date, 'Revenu', i.name, '', i.amount, i.auto ? 'montant habituel (fixe)' : 'montant saisi']);
+    else if (i.kind === 'charge') { const t = i.plan ? 'Échéance' : i.bill ? 'Facture' : i.auto ? 'Charge fixe' : 'Charge ponctuelle'; mv.push([i.date, i.date, t, i.name, '', -i.amount, i.bill || i.dday ? 'date de prélèvement saisie' : 'jour de prélèvement non précisé : date = début du mois budgétaire']); }
+    else mv.push([i.date, i.date, i.sav === 'back' ? 'Retour d’épargne' : i.sav === 'extra' ? 'Épargne exceptionnelle' : 'Virement d’épargne', i.name, '', i.sav === 'back' ? i.amount : -i.amount, '']);
+  });
+  mv.sort((a, b) => a[0].localeCompare(b[0])).forEach(m => L.push([fr(m[0]), fr(m[1]), m[2], m[3], m[4], m[5], m[6]]));
+  L.push(['Total des mouvements', '', '', '', '', mv.reduce((t, m) => t + m[5], 0)]);
+  L.push([], ['Par catégorie'], ['Catégorie', 'Montant (F CFP)', 'Part (%)']);
   Object.entries(d.byCat).sort((a, b) => b[1] - a[1]).forEach(([id, v]) => L.push([catOf(id).name, v, Math.round(v / d.spent * 100)]));
   const as = anaSavings(r); if (as.list.length) { L.push([], ['Épargne et investissement'], ['Ligne', 'Montant (F CFP)']); as.list.forEach(g => L.push([g.label, g.v])); L.push(['Épargne réelle', as.total]); }
   L.push([], ['Récapitulatif par mois budgétaire'], ['Mois', 'Période', 'Revenus', 'Charges', 'Épargne nette', 'Disponible', 'Dépensé', 'Reste']);
@@ -1493,17 +1510,19 @@ const A = {
       });
   },
   addCharge(ym) {
-    form('Charge — ' + fmonth(ym), [{ k: 'name', l: 'Libellé', ph: 'ex. Réparation voiture' }, { k: 'amount', l: 'Montant (F CFP)', t: 'money' }], {},
-      v => { if (!v.name || v.amount <= 0) { toast('Libellé et montant requis'); return false; } put('monthItems', { id: uid(), month: ym, kind: 'charge', typeId: null, name: v.name, amount: v.amount, date: cycleStart(ym), auto: false }); });
+    form('Charge — ' + fmonth(ym), [{ k: 'name', l: 'Libellé', ph: 'ex. Réparation voiture' }, { k: 'amount', l: 'Montant (F CFP)', t: 'money' },
+      { k: 'date', l: 'Date du prélèvement', t: 'date', help: 'Comptée sur tout ce mois budgétaire ; la date sert au solde du compte et au rapprochement bancaire.' }], { date: ym === curYm() ? today() : cycleStart(ym) },
+      v => { if (!v.name || v.amount <= 0) { toast('Libellé et montant requis'); return false; } const dt = v.date && inCycle(v.date, ym) ? v.date : cycleStart(ym); put('monthItems', { id: uid(), month: ym, kind: 'charge', typeId: null, name: v.name, amount: v.amount, date: dt, dday: true, auto: false }); });
   },
   editItem(id) {
     const it = S.monthItems.find(i => i.id === id);
     const fields = [{ k: 'amount', l: 'Montant (F CFP)', t: 'money' }];
     if (it.kind === 'income') fields.push({ k: 'date', l: 'Compté à partir du', t: 'date', help: 'Réparti à partir de cette date jusqu’à la fin de la période de ce revenu.' });
-    if (it.kind === 'charge' && it.bill) fields.push({ k: 'date', l: 'Date du prélèvement', t: 'date', help: 'La facture compte dans le mois budgétaire de son prélèvement.' });
+    if (it.kind === 'charge') fields.push({ k: 'date', l: 'Date du prélèvement', t: 'date', help: it.bill ? 'La facture compte dans le mois budgétaire de son prélèvement.' : 'Pour ce mois seulement. La charge reste répartie sur tout le mois budgétaire ; la date sert au solde du compte et au rapprochement bancaire.' });
     if (it.kind === 'saving') fields.push({ k: 'date', l: 'Date du virement', t: 'date', help: it.sav === 'fixed' ? 'Ce montant ne vaut que pour ce mois. Pour changer tous les mois, va dans Réglages › Épargne. Supprime la ligne s’il n’y a pas de virement ce mois-ci.' : 'Compté de cette date jusqu’à la fin du mois budgétaire.' }, { k: 'name', l: 'Libellé' });
     form(it.name + ' — ' + fmonth(it.month), fields, it,
       v => { const n = { ...it, amount: v.amount, date: v.date || it.date, auto: false }; if (it.kind === 'charge' && it.bill && v.date) n.month = cycleOf(v.date);
+        if (it.kind === 'charge' && !it.bill && v.date) { if (!inCycle(v.date, it.month)) { toast('Choisis une date dans ce mois budgétaire'); return false; } n.dday = true; }
         if (it.kind === 'saving') { n.name = v.name || it.name; if (it.sav !== 'fixed' && v.date) n.month = cycleOf(v.date); }
         if (it.kind === 'income' && v.date && v.date !== it.date) n.month = isSliding(incTypeOf(it.typeId)) ? v.date.slice(0, 7) : pOf(v.date, incDay(incTypeOf(it.typeId))); put('monthItems', n); },
       () => { if (it.plan && confirm('Supprimer aussi toutes les autres échéances de cet échéancier ?')) S.monthItems.filter(i => i.plan === it.plan).forEach(i => remove('monthItems', i.id)); else remove('monthItems', id); });
@@ -1522,18 +1541,19 @@ const A = {
   },
   chargeType(id) {
     const t0 = id ? S.chargeTypes.find(x => x.id === id) : { id: uid(), name: '', amount: 0, active: true };
-    const t = { ...t0, amount: isContract(t0) ? amountFor(t0, curYm()) : t0.amount, annivDate: t0.anniv ? (nextAnniv(t0) || '') : '' };
+    const t = { ...t0, amount: isContract(t0) ? amountFor(t0, curYm()) : t0.amount, annivDate: t0.anniv ? (nextAnniv(t0) || '') : '', day: t0.day ? String(t0.day) : '' };
     form(id ? 'Modifier la charge' : 'Nouvelle charge', [
       { k: 'name', l: 'Nom', ph: 'ex. Loyer' },
       { k: 'variable', l: 'Montant variable (facture selon la consommation : électricité, téléphone…)', t: 'chk', help: 'Variable : chaque mois, tu saisis la facture avec sa date de prélèvement (bouton + › Une facture). En attendant, le montant habituel ci-dessous est compté.' },
       { k: 'amount', l: 'Montant mensuel (fixe) ou montant habituel (variable)', t: 'money' },
+      { k: 'day', l: 'Jour du prélèvement (charge fixe)', t: 'select', o: [{ v: '', l: 'Non précisé' }, ...Array.from({ length: 31 }, (_, i) => ({ v: String(i + 1), l: 'Le ' + (i + 1) + (i ? '' : 'er') + ' du mois' }))], help: 'Sert au solde du compte et au rapprochement bancaire : la charge est déduite du compte à cette date. Pour ton budget, elle reste répartie sur tout le mois budgétaire.' },
       { k: 'contract', l: 'Contrat révisé chaque année (assurance…)', t: 'chk', help: 'Un mois avant la date anniversaire, l’accueil te demande si le tarif change (bonus, malus, révision).' },
       { k: 'annivDate', l: 'Date anniversaire du contrat (si contrat annuel)', t: 'date', help: isContract(t0) ? `<button type="button" class="btn ghost block" onclick="A.contractRate('${t0.id}')">📑 Nouveau tarif et historique</button>` : '' },
       { k: 'active', l: 'Active', t: 'chk' }], t,
       v => {
         if (!v.name) { toast('Nom requis'); return false; }
         if (v.contract && !v.variable && !v.annivDate) { toast('Indique la date anniversaire du contrat'); return false; }
-        const n = { ...t0, name: v.name, variable: v.variable, active: v.active, contract: v.contract && !v.variable, amount: v.amount };
+        const n = { ...t0, name: v.name, variable: v.variable, active: v.active, contract: v.contract && !v.variable, amount: v.amount, day: v.day && !v.variable ? +v.day : 0 };
         delete n.annivDate;
         if (n.contract) {
           n.anniv = v.annivDate.slice(5);
